@@ -6,11 +6,12 @@ import java.util.Locale
 
 /** Язык интерфейса (экраны и надписи). Речь и команды — всегда русские. */
 object Lang {
-    val CODES = listOf("ru", "en", "zh")
+    val CODES = listOf("ru")
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE)
 
-    fun code(ctx: Context): String = prefs(ctx).getString("lang", "ru") ?: "ru"
+    /** Остался только русский. */
+    fun code(ctx: Context): String = "ru"
 
     fun set(ctx: Context, code: String) {
         prefs(ctx).edit().putString("lang", code).apply()

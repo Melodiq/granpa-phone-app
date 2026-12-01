@@ -24,30 +24,26 @@ jobs:
         uses: actions/cache@v4
         with:
           path: models
-          key: vosk-models-ru022-en015-cn022
+          key: vosk-models-ru022
 
-      - name: Скачать модели Vosk (русский, английский, китайский — офлайн)
+      - name: Скачать модель Vosk (русский, офлайн)
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p models && cd models
-          for m in vosk-model-small-ru-0.22 vosk-model-small-en-us-0.15 vosk-model-small-cn-0.22; do
+          for m in vosk-model-small-ru-0.22; do
             curl -sSL -o "$m.zip" "https://alphacephei.com/vosk/models/$m.zip"
             unzip -q "$m.zip"
             rm "$m.zip"
           done
           mv vosk-model-small-ru-0.22 model-ru
-          mv vosk-model-small-en-us-0.15 model-en
-          mv vosk-model-small-cn-0.22 model-zh
 
       - name: Положить модели в assets
         run: |
           mkdir -p app/src/main/assets
-          for l in ru en zh; do
+          for l in ru; do
             cp -r "models/model-$l" "app/src/main/assets/model-$l"
           done
           echo "small-ru-0.22" > app/src/main/assets/model-ru/uuid
-          echo "small-en-us-0.15" > app/src/main/assets/model-en/uuid
-          echo "small-cn-0.22" > app/src/main/assets/model-zh/uuid
 
       - uses: gradle/actions/setup-gradle@v4
         with:

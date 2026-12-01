@@ -17,11 +17,34 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /** Озвучка (встроенный синтез речи Android) плюс звуковые и вибро-сигналы. */
-class Speaker(private val ctx: Context) : TextToSpeech.OnInitListener {
+class Speaker(private val ctx: Context) {
 
     private val main = Handler(Looper.getMainLooper())
     private val prefs = ctx.getSharedPreferences("voice", Context.MODE_PRIVATE)
-    private val tts = TextToSpeech(ctx, this)
+    private var gen = 0
+    private var tts: TextToSpeech = create()
+    private val pending = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private var restarts = 0
+
+    /** Новый экземпляр синтеза. Старый (если «отвалился») выбрасываем. */
+    private fun create(): TextToSpeech {
+        val g = ++gen
+        return TextToSpeech(ctx) { status -> main.post { if (g == gen) onInit(status) } }
+    }
+
+    /**
+     * Синтез речи на некоторых телефонах со временем «отваливается» (система выгружает движок):
+     * фразы молча пропадают. Тогда пересоздаём его и повторяем фразу.
+     */
+    private fun restart(retry: Triple<String, Boolean, (() -> Unit)?>? = null) {
+        ready = false
+        failed = false
+        callbacks.clear()
+        pending.clear()
+        if (retry != null) synchronized(queued) { queued.add(retry) }
+        try { tts.shutdown() } catch (_: Exception) {}
+        tts = create()
+    }
     private val callbacks = ConcurrentHashMap<String, () -> Unit>()
     private val queued = mutableListOf<Triple<String, Boolean, (() -> Unit)?>>()
     private var counter = 0
@@ -39,12 +62,15 @@ class Speaker(private val ctx: Context) : TextToSpeech.OnInitListener {
         null
     }
 
-    override fun onInit(status: Int) {
+    private fun onInit(status: Int) {
         if (status != TextToSpeech.SUCCESS) {
             failed = true
             flushQueued()
+            // Попробовать ещё раз позже: движок мог быть занят обновлением.
+            if (restarts++ < 20) main.postDelayed({ if (failed) restart() }, 10_000)
             return
         }
+        restarts = 0
         val r = tts.setLanguage(Phrases.of(ctx).ttsLocale)
         languageOk = r != TextToSpeech.LANG_MISSING_DATA && r != TextToSpeech.LANG_NOT_SUPPORTED
         // Спокойная манера: чуть медленнее и чуть ниже обычного.
@@ -59,10 +85,12 @@ class Speaker(private val ctx: Context) : TextToSpeech.OnInitListener {
         )
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
+                utteranceId?.let { pending.remove(it) }
                 talking = true
             }
 
             override fun onDone(utteranceId: String?) {
+                utteranceId?.let { pending.remove(it) }
                 talking = false
                 lastSpokeAt = System.currentTimeMillis()
                 val cb = utteranceId?.let { callbacks.remove(it) } ?: return
@@ -101,14 +129,41 @@ class Speaker(private val ctx: Context) : TextToSpeech.OnInitListener {
             synchronized(queued) { queued.add(Triple(text, flush, onDone)) }
             return
         }
-        if (flush) callbacks.clear()
+        if (flush) { callbacks.clear(); pending.clear() }
+        ensureVoice()
         val id = "u${counter++}"
         if (onDone != null) callbacks[id] = onDone
-        tts.speak(text, if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, Bundle(), id)
+        pending.add(id)
+        val r = try {
+            tts.speak(text, if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, Bundle(), id)
+        } catch (e: Exception) { TextToSpeech.ERROR }
+        if (r == TextToSpeech.ERROR) {
+            callbacks.remove(id)
+            pending.remove(id)
+            restart(Triple(text, flush, onDone))
+            return
+        }
+        // Сторож: фраза так и не началась — движок умер молча. Пересоздаём и повторяем.
+        val g = gen
+        main.postDelayed({
+            if (g == gen && pending.contains(id) && !talking && !tts.isSpeaking) {
+                val cb = callbacks.remove(id)
+                restart(Triple(text, flush, cb))
+            }
+        }, 6000L)
+    }
+
+    /** Голос мог сброситься на системный (после перезапуска движка) — вернуть выбранный. */
+    private fun ensureVoice() {
+        try {
+            val want = wantedVoice() ?: return
+            if (tts.voice?.name != want.name) tts.voice = want
+        } catch (_: Exception) {}
     }
 
     fun stop() {
         callbacks.clear()
+        pending.clear()
         synchronized(queued) { queued.clear() }
         if (ready) tts.stop()
     }
@@ -161,17 +216,27 @@ class Speaker(private val ctx: Context) : TextToSpeech.OnInitListener {
 
     fun selectVoice(name: String) {
         val v = russianVoices().firstOrNull { it.name == name } ?: return
+        cachedVoice = v
         try { tts.voice = v } catch (_: Exception) {}
         prefs.edit().putString("name_" + lang(), name).apply()
     }
 
-    private fun applyVoice() {
+    private var cachedVoice: Voice? = null
+
+    private fun wantedVoice(): Voice? {
+        val saved = prefs.getString("name_" + lang(), null) ?: prefs.getString("name", null)
+        cachedVoice?.let { if (saved == null || it.name == saved) return it }
         val list = russianVoices()
-        if (list.isEmpty()) return
-        val saved = prefs.getString("name_" + lang(), null) ?: if (lang() == "ru") prefs.getString("name", null) else null
-        // По умолчанию для русского — «Голос 6» из списка в настройке (выбран как самый спокойный).
-        val default6 = if (lang() == "ru") list.getOrNull(5) else null
-        val v = list.firstOrNull { it.name == saved } ?: default6 ?: guessMale(list) ?: return
+        if (list.isEmpty()) return null
+        // По умолчанию — мужской голос: «Голос 6» из списка, иначе угадываем мужской.
+        val v = list.firstOrNull { it.name == saved } ?: list.getOrNull(5) ?: guessMale(list) ?: list.first()
+        cachedVoice = v
+        return v
+    }
+
+    private fun applyVoice() {
+        cachedVoice = null
+        val v = wantedVoice() ?: return
         try { tts.voice = v } catch (_: Exception) {}
     }
 

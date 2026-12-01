@@ -253,8 +253,8 @@ class MainActivity : Activity() {
                 assistant.wakeGreet()
             }
             pendingGreet -> {
+                // Без нажатия кнопки помощник молчит и не слушает.
                 pendingGreet = false
-                assistant.greet()
             }
         }
     }

@@ -85,7 +85,6 @@ class SetupActivity : Activity() {
         title(getString(R.string.setup_title))
         note(getString(R.string.setup_intro))
 
-        languageSection()
         nameSection()
 
         item(getString(R.string.step_permissions), Setup.allPermissions(this)) {
@@ -174,7 +173,6 @@ class SetupActivity : Activity() {
         }
 
         weatherSection()
-        wakeSection()
         contactsReport()
 
         button(getString(R.string.done)) { finish() }

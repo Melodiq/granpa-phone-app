@@ -41,7 +41,8 @@ class MessageListener : NotificationListenerService() {
             }
             if (sender.isNullOrBlank()) sender = ex.getCharSequence(Notification.EXTRA_TITLE)?.toString()
             if (sender.isNullOrBlank() || text.isNullOrBlank()) return
-            store(this, Msg(sender!!.trim(), sbn.packageName, appLabel(this, sbn.packageName), text!!.trim(), sbn.postTime))
+            val m = Msg(sender!!.trim(), sbn.packageName, appLabel(this, sbn.packageName), text!!.trim(), sbn.postTime)
+            if (store(this, m)) announce(this, m)
         } catch (_: Exception) {}
     }
 
@@ -73,17 +74,35 @@ class MessageListener : NotificationListenerService() {
 
         private fun prefs(ctx: Context) = ctx.getSharedPreferences("messages", Context.MODE_PRIVATE)
 
+        /**
+         * Новое сообщение — сразу прочитать вслух: от кого, где и что написано.
+         * Молчим ночью (00–06), в отбое, во время звонка и пока читается экран.
+         */
+        private fun announce(ctx: Context, m: Msg) {
+            if (System.currentTimeMillis() - m.time > 60_000) return
+            if (Reminders.isNight() || Sleep.isOn(ctx) || ScreenReaderService.isReading) return
+            val am = ctx.getSystemService(android.media.AudioManager::class.java)
+            if (am != null && am.mode != android.media.AudioManager.MODE_NORMAL) return
+            val sms = isSms(ctx, m.pkg)
+            val body = if (m.text.length > 400) m.text.take(400) + "…" else m.text
+            val text = "Новое сообщение ${PhrRu.where(m, sms)}. ${m.sender} пишет: $body"
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try { App.instance.speaker.say(text, flush = false) } catch (_: Exception) {}
+            }
+        }
+
         @Synchronized
-        private fun store(ctx: Context, m: Msg) {
+        private fun store(ctx: Context, m: Msg): Boolean {
             val list = all(ctx).toMutableList()
             // Одно и то же уведомление приходит повторно при обновлении — не дублируем.
-            if (list.any { it.pkg == m.pkg && it.sender == m.sender && it.text == m.text }) return
+            if (list.any { it.pkg == m.pkg && it.sender == m.sender && it.text == m.text }) return false
             list.add(0, m)
             val arr = JSONArray()
             list.take(MAX_KEEP).forEach {
                 arr.put(JSONObject().put("s", it.sender).put("p", it.pkg).put("a", it.app).put("t", it.text).put("w", it.time))
             }
             prefs(ctx).edit().putString("list", arr.toString()).apply()
+            return true
         }
 
         /** Последние сообщения, новые первыми. */

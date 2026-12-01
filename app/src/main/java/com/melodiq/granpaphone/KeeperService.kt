@@ -42,7 +42,9 @@ class KeeperService : Service() {
      * Слушать слово «Алёша» по кругу. Работает, когда главный экран не слушает сам:
      * экран выключен, открыто другое приложение или помощник в отбое.
      */
-    private fun shouldWakeListen(): Boolean =
+    // В покое микрофон выключен: помощник слушает только после нажатия большой кнопки
+    // (иначе цеплял телевизор и чужие разговоры и звонил кому попало).
+    private fun shouldWakeListen(): Boolean = PASSIVE_LISTEN &&
         callState == TelephonyManager.CALL_STATE_IDLE &&
             !IncomingActivity.visible &&
             !ScreenReaderService.isReading &&
@@ -99,7 +101,7 @@ class KeeperService : Service() {
     private var stopListening = false
 
     /** Занят: читает экран или идёт звонок. Тогда слушаем только «отбой». */
-    private fun busy(): Boolean =
+    private fun busy(): Boolean = PASSIVE_LISTEN &&
         (ScreenReaderService.isReading || callState == TelephonyManager.CALL_STATE_OFFHOOK) &&
             Setup.granted(this, android.Manifest.permission.RECORD_AUDIO)
 
@@ -331,9 +333,11 @@ class KeeperService : Service() {
         override fun onReceive(c: Context, i: Intent) {
             when (i.action) {
                 Intent.ACTION_SCREEN_ON -> {
-                    // Небольшая пауза: если экран включился из-за звонка, приветствие не нужно.
-                    handler.removeCallbacks(openAssistant)
-                    handler.postDelayed(openAssistant, 700)
+                    // Сам не здоровается и не слушает: только по нажатию кнопки.
+                    if (PASSIVE_LISTEN) {
+                        handler.removeCallbacks(openAssistant)
+                        handler.postDelayed(openAssistant, 700)
+                    }
                 }
                 Intent.ACTION_SCREEN_OFF -> {
                     // Кнопка выключения экрана = «хватит»: обрываем речь, чтение и разговор.
@@ -515,6 +519,8 @@ class KeeperService : Service() {
             private set
 
         private const val CHANNEL = "keeper"
+        /** Слушать «Алёша» и приветствовать при включении экрана. Выключено по просьбе деда. */
+        const val PASSIVE_LISTEN = false
         private const val ACTION_SLEEP = "com.melodiq.granpaphone.SLEEP"
         private const val ACTION_WAKE = "com.melodiq.granpaphone.WAKE"
         private const val ACTION_FG = "com.melodiq.granpaphone.FG"

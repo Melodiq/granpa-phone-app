@@ -12,7 +12,7 @@ enum class Cmd {
 
 /**
  * Всё, что зависит от языка: что помощник говорит, какие фразы распознаёт и как их понимает.
- * Реализации: [PhrRu], [PhrEn], [PhrZh].
+ * Реализация: [PhrRu].
  */
 interface Phrases {
     val code: String
@@ -161,8 +161,6 @@ interface Phrases {
 
     companion object {
         fun of(code: String): Phrases = when (code) {
-            "en" -> PhrEn
-            "zh" -> PhrZh
             else -> PhrRu
         }
 
